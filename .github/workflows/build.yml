@@ -1,0 +1,56 @@
+name: Build the shell
+on: workflow_dispatch
+permissions:
+  contents: read
+env:
+  URL: https://github.com/godotengine/godot/releases/download/4.8-stable
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Godot and its iPhone template, checked against known sums
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/g" && cd "$RUNNER_TEMP/g"
+          curl -fsSL -o godot.zip "$URL/Godot_v4.8-stable_macos.arm64.zip"
+          curl -fsSL -o t.tpz "$URL/Godot_v4.8-stable_export_templates.tpz"
+          echo "dfeed8673bc0795672fd895cec7ec0b0a7fe11185b1bff75cfe9883af6f1868a  godot.zip" | shasum -a 256 -c
+          echo "b8469c093e25fab3b78c8e3e12474cd962550116ba363eac7bb83adc9c730c78  t.tpz" | shasum -a 256 -c
+          unzip -q godot.zip
+          unzip -q t.tpz templates/ios.zip templates/version.txt
+          to="$HOME/Library/Application Support/Godot/export_templates/$(cat templates/version.txt)"
+          mkdir -p "$to" && cp templates/* "$to/"
+          echo "GODOT=$(find "$PWD" -path '*.app/Contents/MacOS/*' -type f | head -1)" >> "$GITHUB_ENV"
+
+      - name: Xcode project
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          "$GODOT" --headless --path . --import
+          "$GODOT" --headless --path . --export-debug iOS build/shell.xcodeproj
+          test -d build/shell.xcodeproj
+
+      - name: App without a signature
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -project build/shell.xcodeproj -scheme shell -configuration Debug \
+            -sdk iphoneos -destination generic/platform=iOS -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" ENABLE_DEBUG_DYLIB=NO \
+            build > build/xcode.log 2>&1 || { tail -60 build/xcode.log; exit 1; }
+          app="$(find build/dd/Build/Products -maxdepth 2 -name '*.app' | head -1)"
+          test -n "$app"
+          ls -la "$app"
+          # the game replaces this file later; without it the plan does not work
+          test -f "$app/shell.pck"
+          mkdir Payload && cp -R "$app" Payload/
+          zip -qry shell.ipa Payload
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: shell
+          path: shell.ipa
+          if-no-files-found: error
